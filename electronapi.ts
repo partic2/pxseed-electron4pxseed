@@ -1,5 +1,5 @@
 import { BrowserWindow } from 'electron';
-import { RpcSerializeMagicMark } from '../pxprpcClient/pxseedremotefuncs';
+import { RpcSerializeMagicMark } from 'partic2/pxprpcClient/pxseedremotefuncs';
 
 
 
