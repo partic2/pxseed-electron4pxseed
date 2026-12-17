@@ -19,7 +19,7 @@ let __name__=requirejs.getLocalRequireModule(require);
 async function main(){
   await nodeenvinited;
   await ensureDefaultFileSystem();
-  let dataDir=getSimpleFileSysteNormalizedWWWRoot()+'/'+path.join(__name__,'..')+'/data'
+  let dataDir=path.join(getSimpleFileSysteNormalizedWWWRoot(),__name__,'..','data')
   let configFile=path.join(dataDir,'config.json');
   let config={
     listenOn:{port:2130,host:'127.0.0.1'}

@@ -1,10 +1,45 @@
-// 拉取并缓存 electron4pxseed 发行版（含自带的 7z 解压工具）。
-import { getSimpleFileSysteNormalizedWWWRoot } from 'partic2/CodeRunner/JsEnviron'
+// Fetch and cache the electron4pxseed release (including the bundled 7z extractor).
 import { requirejs } from 'partic2/jsutils1/base'
-import { path } from 'partic2/jsutils1/webutils'
+import { getWWWRoot } from 'partic2/jsutils1/webutils'
 import { buildTjs } from 'partic2/tjshelper/tjsbuilder'
 
 const __name__=requirejs.getLocalRequireModule(require)
+
+let sep=getWWWRoot().includes('\\')?'\\':'/';
+
+// Minimal platform-aware path helper (webutils.path always uses '/').
+const path={
+    sep,
+    join(...args:string[]){
+        let parts:string[]=[]
+        let leadingSep=''
+        for(let arg of args){
+            if(arg==null||arg==='')continue
+            let normalized=arg.replace(/[\\/]+/g,sep)
+            if(parts.length===0&&normalized.startsWith(sep))leadingSep=sep
+            for(let part of normalized.split(sep)){
+                if(part===''||part==='.')continue
+                if(part==='..'){
+                    if(parts.length>0&&parts[parts.length-1]!=='..'){
+                        parts.pop()
+                    }else if(leadingSep===''){
+                        parts.push(part)
+                    }
+                }else{
+                    parts.push(part)
+                }
+            }
+        }
+        return leadingSep+parts.join(sep)
+    },
+    dirname(p:string){
+        let normalized=p.replace(/[\\/]+/g,sep)
+        let idx=normalized.lastIndexOf(sep)
+        if(idx<0)return '.'
+        if(idx===0)return sep
+        return normalized.substring(0,idx)
+    }
+}
 
 export const ELECTRON4PXSEED_SOURCE={
     version:'1.0',
@@ -16,10 +51,10 @@ export type ElectronArch='x64'|'arm64'|'ia32'
 
 interface ReleaseAsset{
     name:string,
-    size:number
+    size?:number
 }
 
-// 1.0 版本各平台发行包
+// Per-platform release archives for version 1.0
 const DIST_ASSETS:Record<string,ReleaseAsset>={
     'linux-x64':{name:'electron4pxseed-linux-x64.7z',size:75004894},
     'linux-arm64':{name:'electron4pxseed-linux-arm64.7z',size:73004866},
@@ -27,12 +62,12 @@ const DIST_ASSETS:Record<string,ReleaseAsset>={
     'windows-ia32':{name:'electron4pxseed-win32-ia32.7z',size:69169033}
 }
 
-// 与发行包同源的 7z 解压工具
+// 7z extractor published alongside the release archives
 const SEVEN_ZIP_ASSETS:Record<string,ReleaseAsset>={
-    'linux-x64':{name:'7z-linux-x64',size:3759224},
-    'linux-arm64':{name:'7z-linux-arm64',size:3105552},
-    'windows-x64':{name:'7z-windows-x64.exe',size:1659704},
-    'windows-ia32':{name:'7z-windows-ia32.exe',size:1359350}
+    'linux-x64':{name:'7z-linux-x64'},
+    'linux-arm64':{name:'7z-linux-arm64'},
+    'windows-x64':{name:'7z-windows-x64.exe'},
+    'windows-ia32':{name:'7z-windows-ia32.exe'}
 }
 
 export interface Electron4PxseedProgress{
@@ -46,27 +81,29 @@ export interface Electron4PxseedInstall{
     version:string,
     platform:ElectronPlatform,
     arch:ElectronArch,
-    /** 解压后的发行包根目录（含可执行文件与 resources） */
+    /** Extracted release root directory (contains the executable and resources) */
     dir:string,
-    /** electron4pxseed 可执行文件绝对路径 */
+    /** Absolute path of the electron4pxseed executable */
     executable:string,
-    /** 下载的发行包缓存路径 */
+    /** Cached path of the downloaded release archive */
     archive:string,
-    /** 本次结果是否直接来自缓存 */
+    /** Whether this result came directly from the cache */
     cached:boolean
 }
 
 export interface FetchElectron4PxseedOptions{
     version?:string,
-    /** 不指定时按当前运行时平台推断 */
+    /** Inferred from the current runtime platform when omitted */
     platform?:ElectronPlatform,
-    /** 不指定时按当前运行时架构推断 */
+    /** Inferred from the current runtime architecture when omitted */
     arch?:ElectronArch,
-    /** 默认 <wwwroot>/partic2/electron4pxseed/data/electron/<version> */
+    /** Defaults to <wwwroot>/partic2/electron4pxseed/data/electron/<version> */
     cacheDir?:string,
     onProgress?:(progress:Electron4PxseedProgress)=>void,
-    /** 忽略已有缓存，重新下载并解压 */
-    force?:boolean
+    /** Ignore existing cache and download/extract again */
+    force?:boolean,
+    /** Override the release download base URL, defaults to ELECTRON4PXSEED_SOURCE.downloadBase */
+    downloadBase?:string
 }
 
 interface InstallManifest{
@@ -78,12 +115,12 @@ interface InstallManifest{
 }
 
 export function getElectron4PxseedCacheDir(version=ELECTRON4PXSEED_SOURCE.version){
-    return path.join(getSimpleFileSysteNormalizedWWWRoot(),__name__,'..','data','electron',version)
+    return path.join(getWWWRoot(),'partic2','electron4pxseed','data','electron',version)
 }
 
 function detectTarget(t:typeof tjs,opt:FetchElectron4PxseedOptions){
     let rawPlatform=(t as any).system?.platform??(globalThis as any).process?.platform??''
-    // 远程 tjs(RPC) 不提供 arch，退回进程信息，最终默认 x64
+    // Remote tjs(RPC) does not provide arch; fall back to process info, defaulting to x64
     let rawArch=(t as any).system?.arch??(globalThis as any).process?.arch??'x64'
     let platform:ElectronPlatform
     switch(rawPlatform){
@@ -137,12 +174,20 @@ async function removeIfExists(t:typeof tjs,p:string){
 }
 
 async function ensureDir(t:typeof tjs,dirPath:string){
-    // 不同运行时分别暴露 makeDir / mkdir
+    // Different runtimes expose makeDir / mkdir
     let makeDir:((p:string)=>Promise<void>)=(t as any).makeDir??(t as any).mkdir
-    let cur=dirPath.startsWith('/')?'/':''
-    for(let part of dirPath.split('/')){
+    let normalized=dirPath.replace(/[\\/]+/g,sep)
+    let parts=normalized.split(sep)
+    let cur=parts[0]===''?sep:''
+    for(let i=0;i<parts.length;i++){
+        let part=parts[i]
         if(part===''||part==='.')continue
-        cur=cur===''||cur.endsWith('/')?cur+part:cur+'/'+part
+        if(i===0&&cur===''){
+            cur=part
+            if(/^[a-zA-Z]:$/.test(cur))continue
+        }else{
+            cur=cur===''||cur.endsWith(sep)?cur+part:cur+sep+part
+        }
         try{
             await makeDir.call(t,cur)
         }catch(err){}
@@ -210,7 +255,7 @@ async function downloadAsset(t:typeof tjs,url:string,asset:ReleaseAsset,destPath
                 await fh.write(value,received)
                 received+=value.length
                 let now=Date.now()
-                if(opt.onProgress!=null&&(now-lastReport>=200||received>=totalBytes)){
+                if(opt.onProgress!=null&&totalBytes!=undefined && (now-lastReport>=200||received>=totalBytes)){
                     lastReport=now
                     report(opt.onProgress,{phase:opt.phase,asset:asset.name,downloadedBytes:received,totalBytes})
                 }
@@ -226,11 +271,7 @@ async function downloadAsset(t:typeof tjs,url:string,asset:ReleaseAsset,destPath
         throw err
     }
     await fh.close()
-    if(received!==asset.size){
-        await removeIfExists(t,partPath)
-        throw new Error('Downloaded size mismatch for '+asset.name+': expected '+asset.size+', got '+received)
-    }
-    report(opt.onProgress,{phase:opt.phase,asset:asset.name,downloadedBytes:received,totalBytes:asset.size})
+    report(opt.onProgress,{phase:opt.phase,asset:asset.name,downloadedBytes:received,totalBytes:asset.size??1})
     await removeIfExists(t,destPath)
     await t.rename(partPath,destPath)
 }
@@ -308,11 +349,42 @@ export async function getCachedElectron4Pxseed(opt?:FetchElectron4PxseedOptions)
     }
 }
 
+/**
+ * Locate the electron4pxseed executable inside an already extracted directory
+ * (used for the copy bundled with the release).
+ * Returns null when the directory does not exist or no executable is found.
+ */
+export async function getElectron4PxseedInDir(dir:string,opt?:{
+    platform?:ElectronPlatform,
+    arch?:ElectronArch,
+    version?:string
+}):Promise<Electron4PxseedInstall|null>{
+    let t=await buildTjs()
+    let {platform,arch}=detectTarget(t,opt??{})
+    let st=await statOrNull(t,dir)
+    if(st==null||!st.isDirectory)return null
+    let executable:string
+    try{
+        executable=await findExecutable(t,dir,platform)
+    }catch(err){
+        return null
+    }
+    return {
+        version:opt?.version??ELECTRON4PXSEED_SOURCE.version,
+        platform,arch,
+        dir,
+        executable,
+        archive:'',
+        cached:true
+    }
+}
+
 const pendingFetches=new Map<string,Promise<Electron4PxseedInstall>>()
 
 /**
- * 确保当前平台的 electron4pxseed 已下载并解压到本地缓存，返回可执行文件路径。
- * 已安装时直接命中缓存；force 为 true 时重新下载解压。
+ * Ensure the electron4pxseed for the current platform is downloaded and extracted
+ * into the local cache, returning the executable path.
+ * Returns the cache hit when already installed; force=true downloads and extracts again.
  */
 export async function fetchElectron4Pxseed(opt?:FetchElectron4PxseedOptions):Promise<Electron4PxseedInstall>{
     let t=await buildTjs()
@@ -344,7 +416,15 @@ async function doFetch(t:typeof tjs,version:string,platform:ElectronPlatform,arc
     let installDir=path.join(cacheDir,key)
     let archivePath=path.join(cacheDir,asset.name)
     let toolPath=path.join(cacheDir,'tools',toolAsset.name)
-    let baseUrl=ELECTRON4PXSEED_SOURCE.downloadBase+'/'+version+'/'
+    let downloadBase=opt?.downloadBase
+    if(downloadBase==null||downloadBase===''){
+        let envBase=(t as any).env?.PXSEED_ELECTRON4PXSEED_DOWNLOAD_BASE
+        if(typeof envBase==='string' && envBase!=='')downloadBase=envBase
+    }
+    if(downloadBase==null||downloadBase===''){
+        downloadBase=ELECTRON4PXSEED_SOURCE.downloadBase
+    }
+    let baseUrl=downloadBase.replace(/\/+$/,'')+'/'+version+'/'
 
     await downloadAsset(t,baseUrl+toolAsset.name,toolAsset,toolPath,{
         mode:platform==='windows'?undefined:0o755,
@@ -362,7 +442,6 @@ async function doFetch(t:typeof tjs,version:string,platform:ElectronPlatform,arc
         phase:'download'
     })
 
-    report(opt?.onProgress,{phase:'verify',asset:asset.name,downloadedBytes:asset.size,totalBytes:asset.size})
     let test=await runProcess(t,[toolPath,'t',archivePath,'-y','-bd','-bso0','-bsp0'])
     if(test.status.exit_status!==0){
         await removeIfExists(t,archivePath)
@@ -370,7 +449,6 @@ async function doFetch(t:typeof tjs,version:string,platform:ElectronPlatform,arc
             (test.stderr||test.stdout||('exit '+test.status.exit_status)))
     }
 
-    report(opt?.onProgress,{phase:'extract',asset:asset.name,downloadedBytes:asset.size,totalBytes:asset.size})
     await removeIfExists(t,installDir)
     await ensureDir(t,installDir)
     let extract=await runProcess(t,[toolPath,'x',archivePath,'-o'+installDir,'-y','-bd','-bso0','-bsp0'])
