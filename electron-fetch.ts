@@ -2,6 +2,7 @@
 import { requirejs } from 'partic2/jsutils1/base'
 import { getWWWRoot } from 'partic2/jsutils1/webutils'
 import { buildTjs } from 'partic2/tjshelper/tjsbuilder'
+import { defaultFileSystem, ensureDefaultFileSystem, getSimpleFileSysteNormalizedPath, getSimpleFileSysteNormalizedWWWRoot } from 'partic2/CodeRunner/JsEnviron';
 
 const __name__=requirejs.getLocalRequireModule(require)
 
@@ -404,6 +405,68 @@ export async function fetchElectron4Pxseed(opt?:FetchElectron4PxseedOptions):Pro
         return await task
     }finally{
         pendingFetches.delete(pendingKey)
+    }
+}
+
+
+
+export async function bundleElectron4PxseedToWwwRoot(newWWWRoot:string,
+        selectedVersion:Array<{platform:ElectronPlatform,arch:ElectronArch}>,
+        opt?:FetchElectron4PxseedOptions){
+    newWWWRoot=getSimpleFileSysteNormalizedPath(newWWWRoot);
+    await ensureDefaultFileSystem();
+    let tjseasyapi=await import('partic2/JsNotebook/tjseasyapi');
+    await tjseasyapi.files.init();
+    let {path}=await import('partic2/jsutils1/webutils');
+    let version=opt?.version??ELECTRON4PXSEED_SOURCE.version;
+    let srcWWWRoot=getSimpleFileSysteNormalizedWWWRoot();
+    let srcPkgDir=path.join(srcWWWRoot,__name__,'..');
+    let destPkgDir=path.join(newWWWRoot,__name__,'..');
+    let srcDataDir=path.join(srcPkgDir,'data');
+    // Copy package files except data; electron runtime files are copied selectively below.
+    await tjseasyapi.files.copyFileTree(srcPkgDir,destPkgDir,{
+        ignore:(name:string,fullPath:string)=>{
+            let lower=name.toLowerCase();
+            return fullPath===srcDataDir||lower.endsWith('.7z')||lower.endsWith('.part');
+        },
+        confilctPolicy:'overwrite'
+    });
+    let srcConfigPath=path.join(srcDataDir,'config.json');
+    if(await defaultFileSystem!.filetype(srcConfigPath)==='file'){
+        let destConfigPath=path.join(destPkgDir,'data','config.json');
+        await defaultFileSystem!.mkdir(path.dirname(destConfigPath));
+        await tjseasyapi.files.copyFileTree(srcConfigPath,destConfigPath,{confilctPolicy:'overwrite'});
+    }
+    let srcCacheDir=opt?.cacheDir??path.join(srcDataDir,'electron',version);
+    let destCacheDir=path.join(destPkgDir,'data','electron',version);
+    let t=await buildTjs();
+    let setExecutable=async(p:string)=>{
+        if(typeof (t as any).chmod!=='function')return;
+        try{
+            await (t as any).chmod(p,0o755);
+        }catch(err){}
+    };
+    for(let item of selectedVersion){
+        let {platform,arch}=item;
+        let key=assetKey(platform,arch);
+        let install=await getCachedElectron4Pxseed({...opt,version,platform,arch,cacheDir:srcCacheDir});
+        if(install==null){
+            install=await fetchElectron4Pxseed({...opt,version,platform,arch,cacheDir:srcCacheDir});
+        }
+        let destInstallDir=path.join(destCacheDir,key);
+        await tjseasyapi.files.copyFileTree(install.dir,destInstallDir,{confilctPolicy:'overwrite'});
+        if(platform!=='windows'){
+            let relativeExecutable=install.executable.substring(install.dir.length).replace(/^[\\/]+/,'');
+            await setExecutable(path.join(destInstallDir,relativeExecutable));
+        }
+        let toolAsset=getAsset(key,SEVEN_ZIP_ASSETS,'7z tool');
+        let srcToolPath=path.join(srcCacheDir,'tools',toolAsset.name);
+        let destToolPath=path.join(destCacheDir,'tools',toolAsset.name);
+        await defaultFileSystem!.mkdir(path.dirname(destToolPath));
+        await tjseasyapi.files.copyFileTree(srcToolPath,destToolPath,{confilctPolicy:'overwrite'});
+        if(platform!=='windows'){
+            await setExecutable(destToolPath);
+        }
     }
 }
 
