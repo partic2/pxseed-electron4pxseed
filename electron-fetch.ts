@@ -434,7 +434,8 @@ export async function fetchElectron4Pxseed(opt?:FetchElectron4PxseedOptions):Pro
 }
 
 
-
+//bundle electron4pxseed to www root
+//NOTE: Will skiped if the target file is existed(electron runtime files).
 export async function bundleElectron4PxseedToWwwRoot(newWWWRoot:string,
         selectedVersion:Array<{platform:ElectronPlatform,arch:ElectronArch}>){
     newWWWRoot=getSimpleFileSysteNormalizedPath(newWWWRoot);
@@ -485,7 +486,7 @@ export async function bundleElectron4PxseedToWwwRoot(newWWWRoot:string,
             install=await fetchElectron4Pxseed({version,platform,arch});
         }
         let destInstallDir=path.join(destCacheDir,key);
-        await tjseasyapi.files.copyFileTree(install.dir,destInstallDir,{confilctPolicy:'overwrite'});
+        await tjseasyapi.files.copyFileTree(install.dir,destInstallDir,{confilctPolicy:'skip'});
         if(platform!=='windows'){
             await syncPermissions(t,install.dir,destInstallDir);
             let relativeExecutable=install.executable.substring(install.dir.length).replace(/^[\\/]+/,'');
@@ -495,7 +496,7 @@ export async function bundleElectron4PxseedToWwwRoot(newWWWRoot:string,
         let srcToolPath=path.join(srcCacheDir,'tools',toolAsset.name);
         let destToolPath=path.join(destCacheDir,'tools',toolAsset.name);
         await defaultFileSystem!.mkdir(path.dirname(destToolPath));
-        await tjseasyapi.files.copyFileTree(srcToolPath,destToolPath,{confilctPolicy:'overwrite'});
+        await tjseasyapi.files.copyFileTree(srcToolPath,destToolPath,{confilctPolicy:'skip'});
         if(platform!=='windows'){
             await syncPermissions(t,srcToolPath,destToolPath);
             await setExecutable(destToolPath);
